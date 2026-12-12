@@ -17,6 +17,9 @@ const inputSchema=z.discriminatedUnion("action",[
  z.object({action:z.literal("add_document"),candidate_id:z.string().uuid(),document_type:z.enum(LICENSING_DOCUMENT_TYPES),filename:z.string().trim().min(1).max(180),shared_link:z.string().url().max(1000)}),
  z.object({action:z.literal("review_document"),candidate_id:z.string().uuid(),document_id:z.string().uuid(),status:z.enum(["accepted","needs_correction"]),note:z.string().trim().max(1000).default("")}),
  z.object({action:z.literal("review_candidate"),candidate_id:z.string().uuid(),status:z.enum(["under_review","collecting","ready_for_decision","approved_for_appointment","withdrawn"]),note:z.string().trim().max(1000).default("")}),
+ z.object({action:z.literal("record_appointment"),candidate_id:z.string().uuid(),resolution_reference:z.string().trim().min(3).max(250),resolution_date:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),effective_from:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),effective_to:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),cbl_decision_reference:z.string().trim().max(250).default(""),cbl_decision_date:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable()}),
+ z.object({action:z.literal("confirm_cbl_clearance"),appointment_id:z.string().uuid(),decision_reference:z.string().trim().min(3).max(250),decision_date:z.string().regex(/^\d{4}-\d{2}-\d{2}$/)}),
+ z.object({action:z.literal("end_appointment"),appointment_id:z.string().uuid(),end_date:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),resolution_reference:z.string().trim().min(3).max(250)}),
 ]);
 const serialize=(row:Record<string,unknown>)=>Object.fromEntries(Object.entries(row).map(([k,v])=>[k,v instanceof Date?v.toISOString():v]));
 const answerCodes=new Set<string>(LICENSING_ANSWER_FIELDS.map(field=>field.code));
@@ -71,7 +74,8 @@ export async function GET(){try{
   GROUP BY p.id ORDER BY p.display_name`,[person.scope]):[];
  const ownAnswers=candidates.length?await query<Record<string,unknown>>(`SELECT a.candidate_id,a.field_code,a.value FROM hub_licensing_candidate_answers a JOIN hub_licensing_candidates c ON c.id=a.candidate_id WHERE c.scope=$1 ${admin?"":"AND c.person_id=$2"}`,admin?[person.scope]:[person.scope,person.id]):[];
  const ownDocuments=candidates.length?await query<Record<string,unknown>>(`SELECT d.id,d.candidate_id,d.document_type,d.filename,d.shared_link,d.status,d.review_note,d.uploaded_at FROM hub_licensing_candidate_documents d JOIN hub_licensing_candidates c ON c.id=d.candidate_id WHERE c.scope=$1 ${admin?"":"AND c.person_id=$2"} ORDER BY d.uploaded_at DESC`,admin?[person.scope]:[person.scope,person.id]):[];
- return NextResponse.json({positions:positions.map(serialize),candidates:candidates.map(serialize),eligible:eligible.map(serialize),answers:ownAnswers.map(serialize),documents:ownDocuments.map(serialize),permissions:{manage:admin,seed:person.roles.includes("super_admin"),candidate:candidates.length>0},source:"CD-COR-02.4 working draft"},{headers:{"Cache-Control":"private, no-store"}});
+ const appointments=await query<Record<string,unknown>>(`SELECT a.*,p.display_name,p.email,lp.title AS position_title,lp.position_group FROM hub_board_appointments a JOIN hub_people p ON p.id=a.person_id JOIN hub_licensing_positions lp ON lp.scope=a.scope AND lp.code=a.position_code WHERE a.scope=$1 ${admin?"":"AND a.person_id=$2"} ORDER BY CASE a.status WHEN 'pending_cbl' THEN 0 WHEN 'active' THEN 1 ELSE 2 END,a.created_at DESC`,admin?[person.scope]:[person.scope,person.id]);
+ return NextResponse.json({positions:positions.map(serialize),candidates:candidates.map(serialize),eligible:eligible.map(serialize),answers:ownAnswers.map(serialize),documents:ownDocuments.map(serialize),appointments:appointments.map(serialize),permissions:{manage:admin,seed:person.roles.includes("super_admin"),candidate:candidates.length>0},source:"CD-COR-02.4 working draft"},{headers:{"Cache-Control":"private, no-store"}});
 }catch(error){return failure(error);}}
 
 export async function POST(request:Request){try{
@@ -109,13 +113,49 @@ export async function POST(request:Request){try{
    EXISTS(SELECT 1 FROM hub_investments i WHERE i.person_id=p.id AND i.scope=p.scope))`,[input.person_id,person.scope]);
   if(!eligible[0])throw new ServiceIssue("EXISTING_IDENTITY_REQUIRED","Choose an existing investor, shareholder, subscriber or applicant. No new duplicate profile was created.",422);
   const rows=await query<{id:string}>(`INSERT INTO hub_licensing_candidates(scope,person_id,position_code,rationale,nominated_by)
-   SELECT $1,p.id,lp.code,$4,$3 FROM hub_people p JOIN hub_licensing_positions lp ON lp.scope=p.scope AND lp.code=$2 AND lp.status<>'retired'
+   SELECT $1,p.id,lp.code,$4,$3 FROM hub_people p JOIN hub_licensing_positions lp ON lp.scope=p.scope AND lp.code=$2 AND lp.status='approved'
    WHERE p.id=$3 AND p.scope=$1 ON CONFLICT(scope,person_id,position_code) DO UPDATE SET rationale=EXCLUDED.rationale,updated_at=now() RETURNING id`,[person.scope,input.position_code,input.person_id,input.rationale]);
   if(!rows[0])throw new ServiceIssue("POSITION_NOT_AVAILABLE","Select an approved position from the current working structure.",409);
   await query("INSERT INTO hub_memberships(person_id,role,active) VALUES($1,'candidate',true) ON CONFLICT(person_id,role) DO UPDATE SET active=true",[input.person_id]);
   await query("INSERT INTO hub_notifications(person_id,title,body,path,scope) VALUES($1,'Licensing information requested','A position proposal is ready for you to review. It does not constitute an appointment.','/licensing',$2)",[input.person_id,person.scope]);
   await query("INSERT INTO hub_audit(actor_id,action,resource_type,resource_id,scope) VALUES($1,'licensing.candidate_nominated','licensing_candidate',$2,$3)",[person.id,rows[0].id,person.scope]);
   return NextResponse.json({ok:true,id:rows[0].id});
+ }
+ if(input.action==="record_appointment"){
+  await requireAdmin(person);if(!person.roles.includes("super_admin"))throw new ServiceIssue("SUPER_ADMIN_REQUIRED","Only a Super Admin can record a formal appointment.",403);
+  const candidateRows=await query<{id:string;person_id:string;position_code:string;status:string;display_name:string;title:string;position_group:string;slots:number;cbl_review_required:boolean;position_status:string}>(`SELECT c.id,c.person_id,c.position_code,c.status,p.display_name,lp.title,lp.position_group,lp.slots,lp.cbl_review_required,lp.status AS position_status FROM hub_licensing_candidates c JOIN hub_people p ON p.id=c.person_id JOIN hub_licensing_positions lp ON lp.scope=c.scope AND lp.code=c.position_code WHERE c.id=$1 AND c.scope=$2`,[input.candidate_id,person.scope]);
+  const candidate=candidateRows[0];if(!candidate)throw new ServiceIssue("CANDIDATE_NOT_FOUND","This candidate record is no longer available.",404);
+  if(candidate.status!=="approved_for_appointment"||candidate.position_status!=="approved")throw new ServiceIssue("APPOINTMENT_REVIEW_REQUIRED","Complete candidate review and approve the position before recording the appointment.",409);
+  if(input.effective_to&&input.effective_to<input.effective_from)throw new ServiceIssue("INVALID_APPOINTMENT_TERM","The appointment end date must be on or after its start date.",422);
+  if(candidate.cbl_review_required&&Boolean(input.cbl_decision_reference)!==Boolean(input.cbl_decision_date))throw new ServiceIssue("CBL_DECISION_DETAILS_INCOMPLETE","Add both the CBL decision date and reference, or leave both blank while clearance is pending.",422);
+  if(!candidate.cbl_review_required&&(input.cbl_decision_reference||input.cbl_decision_date))throw new ServiceIssue("CBL_REVIEW_NOT_REQUIRED","This position does not require CBL clearance in the approved catalogue.",422);
+  const [occupied]=await query<{count:number}>("SELECT count(*)::int AS count FROM hub_board_appointments WHERE scope=$1 AND position_code=$2 AND status IN('pending_cbl','active')",[person.scope,candidate.position_code]);
+  if(occupied.count>=candidate.slots)throw new ServiceIssue("POSITION_CAPACITY_REACHED","All approved seats for this position are already assigned or awaiting CBL clearance.",409);
+  const appointmentStatus=candidate.cbl_review_required&&!input.cbl_decision_reference?"pending_cbl":"active";
+  const created=await query<{id:string}>(`INSERT INTO hub_board_appointments(scope,candidate_id,person_id,position_code,resolution_reference,resolution_date,effective_from,effective_to,cbl_review_required,cbl_decision_reference,cbl_decision_date,status,recorded_by,updated_by)
+   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$13) RETURNING id`,[person.scope,candidate.id,candidate.person_id,candidate.position_code,input.resolution_reference,input.resolution_date,input.effective_from,input.effective_to,candidate.cbl_review_required,input.cbl_decision_reference,input.cbl_decision_date,appointmentStatus,person.id]);
+  if(appointmentStatus==="active"&&["board","committee"].includes(candidate.position_group))await query(`INSERT INTO hub_memberships(person_id,role,active,grant_source) VALUES($1,'board_member',true,'appointment') ON CONFLICT(person_id,role) DO UPDATE SET active=true,grant_source=CASE WHEN hub_memberships.active THEN hub_memberships.grant_source ELSE 'appointment' END`,[candidate.person_id]);
+  await query("INSERT INTO hub_notifications(person_id,title,body,path,scope) VALUES($1,$2,$3,'/licensing',$4)",[candidate.person_id,appointmentStatus==="active"?"Appointment recorded":"Appointment recorded — CBL clearance pending",appointmentStatus==="active"?`Your appointment as ${candidate.title} has been recorded. Contact the company if any detail is incorrect.`:`Your appointment as ${candidate.title} is recorded pending CBL clearance. Board access will be enabled after clearance is recorded.`,person.scope]);
+  await query("INSERT INTO hub_audit(actor_id,action,resource_type,resource_id,scope) VALUES($1,'licensing.appointment_recorded','board_appointment',$2,$3)",[person.id,created[0].id,person.scope]);
+  return NextResponse.json({ok:true,id:created[0].id,status:appointmentStatus});
+ }
+ if(input.action==="confirm_cbl_clearance"){
+  await requireAdmin(person);if(!person.roles.includes("super_admin"))throw new ServiceIssue("SUPER_ADMIN_REQUIRED","Only a Super Admin can record CBL clearance.",403);
+  const rows=await query<{id:string;person_id:string;position_code:string;position_group:string;status:string}>(`UPDATE hub_board_appointments a SET status='active',cbl_decision_reference=$3,cbl_decision_date=$4,updated_by=$5,updated_at=now() FROM hub_licensing_positions lp WHERE a.id=$1 AND a.scope=$2 AND a.status='pending_cbl' AND lp.scope=a.scope AND lp.code=a.position_code RETURNING a.id,a.person_id,a.position_code,lp.position_group,a.status`,[input.appointment_id,person.scope,input.decision_reference,input.decision_date,person.id]);
+  const appointment=rows[0];if(!appointment)throw new ServiceIssue("PENDING_APPOINTMENT_NOT_FOUND","This appointment is no longer awaiting CBL clearance.",404);
+  if(["board","committee"].includes(appointment.position_group))await query(`INSERT INTO hub_memberships(person_id,role,active,grant_source) VALUES($1,'board_member',true,'appointment') ON CONFLICT(person_id,role) DO UPDATE SET active=true,grant_source=CASE WHEN hub_memberships.active THEN hub_memberships.grant_source ELSE 'appointment' END`,[appointment.person_id]);
+  await query("INSERT INTO hub_notifications(person_id,title,body,path,scope) VALUES($1,'Board access enabled','The required CBL clearance reference has been recorded and your appointment is now active.','/board',$2)",[appointment.person_id,person.scope]);
+  await query("INSERT INTO hub_audit(actor_id,action,resource_type,resource_id,scope) VALUES($1,'licensing.cbl_clearance_recorded','board_appointment',$2,$3)",[person.id,appointment.id,person.scope]);
+  return NextResponse.json({ok:true});
+ }
+ if(input.action==="end_appointment"){
+  await requireAdmin(person);if(!person.roles.includes("super_admin"))throw new ServiceIssue("SUPER_ADMIN_REQUIRED","Only a Super Admin can end an appointment.",403);
+  const rows=await query<{id:string;person_id:string;position_group:string;effective_from:string}>(`UPDATE hub_board_appointments a SET status='ended',effective_to=$3,end_resolution_reference=$4,updated_by=$5,updated_at=now() FROM hub_licensing_positions lp WHERE a.id=$1 AND a.scope=$2 AND a.status IN('pending_cbl','active') AND lp.scope=a.scope AND lp.code=a.position_code AND $3::date>=a.effective_from RETURNING a.id,a.person_id,lp.position_group,a.effective_from`,[input.appointment_id,person.scope,input.end_date,input.resolution_reference,person.id]);
+  const appointment=rows[0];if(!appointment)throw new ServiceIssue("APPOINTMENT_NOT_FOUND","This appointment is no longer active or the end date is before its start date.",404);
+  if(["board","committee"].includes(appointment.position_group))await query(`UPDATE hub_memberships m SET active=false,grant_source='manual' WHERE m.person_id=$1 AND m.role='board_member' AND m.grant_source='appointment' AND NOT EXISTS(SELECT 1 FROM hub_board_appointments a JOIN hub_licensing_positions lp ON lp.scope=a.scope AND lp.code=a.position_code WHERE a.scope=$2 AND a.person_id=$1 AND a.status='active' AND lp.position_group IN('board','committee'))`,[appointment.person_id,person.scope]);
+  await query("INSERT INTO hub_notifications(person_id,title,body,path,scope) VALUES($1,'Appointment ended','Your recorded appointment has been closed. Contact the company if the date or reference is incorrect.','/licensing',$2)",[appointment.person_id,person.scope]);
+  await query("INSERT INTO hub_audit(actor_id,action,resource_type,resource_id,scope) VALUES($1,'licensing.appointment_ended','board_appointment',$2,$3)",[person.id,appointment.id,person.scope]);
+  return NextResponse.json({ok:true});
  }
  const candidate=await candidateOwned(input.candidate_id,person.id,person.scope);
  if(input.action==="consent"){
@@ -155,7 +195,7 @@ export async function POST(request:Request){try{
  await requireAdmin(person);
  if(input.status==="approved_for_appointment"){
   if(!person.roles.includes("super_admin"))throw new ServiceIssue("SUPER_ADMIN_REQUIRED","Only a Super Admin can approve a candidate for appointment consideration.",403);
-  if(!input.note)throw new ServiceIssue("DECISION_REFERENCE_REQUIRED","Enter the board or shareholder decision reference.",422);
+  if(!input.note)throw new ServiceIssue("DECISION_NOTE_REQUIRED","Add a short internal decision note.",422);
   if(candidate.status!=="ready_for_decision")throw new ServiceIssue("REVIEW_INCOMPLETE","Complete the checklist and evidence review before approving this candidate for appointment consideration.",409);
  }
  if(input.status==="ready_for_decision"){
