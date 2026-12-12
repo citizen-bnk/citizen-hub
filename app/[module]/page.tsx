@@ -12,12 +12,14 @@ import { ProfileForm } from "@/components/ProfileForm";
 import { DocumentForm } from "@/components/DocumentForm";
 import { ActionButton } from "@/components/ActionButton";
 import { Icon } from "@/components/Icon";
+import { LicensingView } from "@/components/LicensingView";
 export const dynamic='force-dynamic';
 export default async function Module({params,searchParams}:{params:Promise<{module:string}>;searchParams:Promise<Record<string,string|undefined>>}){
  const {module}=await params;const item=modules.find(item=>item.id===module);if(!item)notFound();
  let person:Person|null;try{person=await currentPerson();}catch(error){if(error instanceof ServiceIssue)return <Recovery message={error.message} code={error.code}/>;throw error;}
  if(!person)redirect(`/login?next=${encodeURIComponent('/'+module)}`);
  if(!['profile','settings'].includes(module)&&!can(person.roles,item.roles))return <WorkspaceShell person={person} active={module}><Recovery title="This workspace is not available to your account" message="Your current Citizen roles do not permit this area. Go back or open a permitted workspace." code="WORKSPACE_ACCESS_DENIED"/></WorkspaceShell>;
+ if(module==='licensing')return <WorkspaceShell person={person} active={module}><LicensingView person={person}/></WorkspaceShell>;
  if(item.comingSoon)return <WorkspaceShell person={person} active={module}><Hero title={item.label} subtitle={item.description}/><section className={`coming-soon ${module==='ai'?'immersive-ai':''}`}><div className="brand-orb"/><span className="chip purple">Coming soon</span><h2>{module==='ai'?'Meet Citizen AI':`${item.label}, connected to your institution`}</h2><p>{module==='ai'?'Permission-aware assistance, grounded answers and an immersive voice experience. This integration is being prepared.':item.description+' The complete workflow will appear here once its integration has been verified.'}</p><a className="button primary" href="/">Return to your workspace</a></section></WorkspaceShell>;
  const search=await searchParams;
  let data;try{data=await overview(person);}catch(error){if(error instanceof ServiceIssue)return <WorkspaceShell person={person} active={module}><Recovery title="Institutional data is temporarily unavailable" message={error.message} code={error.code}/></WorkspaceShell>;throw error;}

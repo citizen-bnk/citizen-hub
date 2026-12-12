@@ -4,11 +4,11 @@ The institutional workspace for Citizen investors, shareholders, board members a
 
 ## Run
 
-Use Node 22, `npm ci`, copy `.env.example` to `.env.local` and configure the server variables securely. Run `npm run dev` (port 3002). `npm test` checks authentication proof contracts, redirects, document references and role access. `npm run build` validates production compilation and TypeScript.
+Use Node 22, `npm ci`, copy `.env.example` to `.env.local` and configure the server variables securely. Run `npm run dev` (port 3002). `npm test` checks authentication proof contracts, redirects, document references and role access. `npm run build` validates production compilation and TypeScript. Vercel builds apply additive, checksum-tracked licensing schema updates only after confirming the configured database is the institutional Hub database; local builds never write to a database.
 
 ## Data and authentication
 
-`CitizenBankCore/db/institutional` owns the versioned institutional schema. Hub uses an isolated `citizen_platform_business` database; banking data remains in the existing Core database. Apply the migrations in order before deployment. Do not point Hub at an uninitialised or legacy website schema.
+The Hub repository owns the versioned institutional schema in `db/migrations`. It uses the isolated `citizen_platform_business` database; banking data remains in the existing Core database. Do not point Hub at an uninitialised database or the banking ledger.
 
 Stack password sign-in is verified by the server. Session secrets stay in HTTP-only cookies; only their hashes are stored. Sessions expire after eight hours and can be revoked. Role checks and owner/scope filters run on the server. Password reset, additional verification flows, account administration and invitations remain to be implemented; existing accounts requiring those flows must not be represented as supported by this release.
 
@@ -22,6 +22,6 @@ Document records contain Google Drive file IDs, shared links and permission meta
 
 ## Availability
 
-Implemented: role-aware launch, executive overview, board agenda/RSVP/voting, investor records, shared profile editing, personal tasks, notifications, and Drive document linking. Licensing, treasury, risk, careers, projects, AI, subscription/payment processing, certificates, committee administration and secure discussions are shown as Coming soon. This release must not be described as completing those business workflows or as ready to accept real money.
+Implemented: role-aware launch, executive overview, board agenda/RSVP/voting, investor records, shared profile editing, personal tasks, notifications, Drive document linking, and the first licensing workspace: an editable draft position catalogue, candidate proposals linked to existing people, fit-and-proper declarations, Drive-link evidence review and audited status transitions. The September organogram remains a working draft. Direct evidence uploads, formal appointment records, treasury, risk, careers, AI, subscription/payment processing, certificates, committee administration and secure discussions remain incomplete or Coming soon. This release must not be described as completing those business workflows or as ready to accept real money.
 
 Vercel framework: Next.js; build `npm run build`; install `npm ci`; output directory unset. Configure the variables in `.env.example` in the existing Hub project. Deploy the verified Git commit and test canonical URLs after promotion.
