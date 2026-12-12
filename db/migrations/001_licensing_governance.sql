@@ -1,5 +1,5 @@
 -- Draft board and pre-licensing position catalogue from CD-COR-02.4.
--- These rows describe proposed positions only; they are never appointments or CBL approvals.
+-- These rows describe proposed positions only. They are never appointments or CBL approvals.
 CREATE TABLE IF NOT EXISTS hub_licensing_positions (
   scope text NOT NULL CHECK (scope IN ('live','demonstration')),
   code text NOT NULL,
