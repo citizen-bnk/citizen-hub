@@ -26,9 +26,17 @@ export async function authenticate(email:string,password:string):Promise<Identit
 export async function personForIdentity(identity:Identity,demonstration:boolean){
  const scope=demonstration?"demonstration":"live";
  const existing=await query<{id:string}>("SELECT id FROM hub_people WHERE provider_subject=$1 AND scope=$2 AND active",[identity.id,scope]);
- if(existing[0])return existing[0].id;
- if(demonstration)throw new ServiceIssue("ACCOUNT_NOT_SEEDED","This demonstration account has not been provisioned.");
- const created=await query<{id:string}>(`INSERT INTO hub_people(provider_subject,email,display_name,scope) VALUES($1,$2,$3,'live')
- ON CONFLICT(provider_subject,scope) DO UPDATE SET updated_at=now() RETURNING id`,[identity.id,identity.primary_email,identity.display_name||identity.primary_email.split("@")[0]]);
- return created[0].id;
+ if(demonstration&&!existing[0])throw new ServiceIssue("ACCOUNT_NOT_SEEDED","This demonstration account has not been provisioned.");
+ const personId=existing[0]?.id||(await query<{id:string}>(`INSERT INTO hub_people(provider_subject,email,display_name,scope) VALUES($1,$2,$3,'live')
+  ON CONFLICT(provider_subject,scope) DO UPDATE SET updated_at=now() RETURNING id`,[identity.id,identity.primary_email,identity.display_name||identity.primary_email.split("@")[0]]))[0].id;
+ const configuredSuperAdmin=process.env.INSTITUTIONAL_SUPER_ADMIN_SUBJECT?.trim();
+ if(!demonstration&&configuredSuperAdmin&&identity.id===configuredSuperAdmin){
+  await query(`WITH granted AS (
+   INSERT INTO hub_memberships(person_id,role,active) VALUES($1,'super_admin',true)
+   ON CONFLICT(person_id,role) DO UPDATE SET active=true WHERE hub_memberships.active IS DISTINCT FROM true
+   RETURNING person_id
+  ) INSERT INTO hub_audit(actor_id,action,resource_type,resource_id,scope)
+    SELECT person_id,'identity.configured_super_admin_granted','membership',person_id::text,'live' FROM granted`,[personId]);
+ }
+ return personId;
 }
