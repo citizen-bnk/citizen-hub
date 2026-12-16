@@ -8,6 +8,9 @@ async function call(path:string,subject:string,method:string,body='',use='profil
  try{
   const token=signProfileProof(subject,method,body,process.env.PROFILE_SERVICE_SECRET||'',use);
   const response=await fetch(base+'/'+path,{method,headers:{'x-citizen-profile-token':token,'content-type':'application/json'},...(body?{body}:{}),cache:'no-store',signal:AbortSignal.timeout(10000)});
+  if(response.status===409)throw new ServiceIssue('PROFILE_CHANGED','Your shared profile needs review or changed elsewhere. Reload before saving.',409);
+  if(response.status===422)throw new ServiceIssue('PROFILE_VALIDATION','Check the profile information and try again.',422);
+  if(response.status===403)throw new ServiceIssue('PROFILE_RESTRICTED','Your Citizen account cannot access this profile.',403);
   if(!response.ok)throw new ServiceIssue(response.status===404?'PROFILE_NOT_LINKED':'SHARED_PROFILE_UNAVAILABLE',response.status===404?'Your shared Citizen profile is not yet linked. Sign in with your verified Citizen account.':'The shared Citizen profile could not be accessed. Please retry.',response.status===404?409:503);
   return await response.json() as Canonical;
  }catch(error){if(error instanceof ServiceIssue)throw error;throw new ServiceIssue('SHARED_PROFILE_UNAVAILABLE','The shared Citizen profile could not be reached. Please retry.');}
