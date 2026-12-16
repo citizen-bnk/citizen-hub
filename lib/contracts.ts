@@ -1,6 +1,6 @@
 export type Role = "customer"|"investor"|"shareholder"|"board_member"|"staff"|"back_office"|"admin"|"super_admin"|"candidate"|"regulatory_reviewer";
 export type Scope = "live"|"demonstration";
-export type Person = {id:string;provider_subject:string;email:string;display_name:string;phone:string|null;country:string|null;occupation:string|null;bio:string|null;version:number;scope:Scope;roles:Role[];account_key:string|null;street_address?:string;city?:string;employer?:string;role_profiles?:Record<string,Record<string,string>>};
+export type Person = {id:string;provider_subject:string;email:string;display_name:string;phone:string|null;country:string|null;occupation:string|null;bio:string|null;version:number;scope:Scope;roles:Role[];account_key:string|null;street_address?:string;city?:string;employer?:string;shared_identity?:Record<string,string>;role_profiles?:Record<string,Record<string,string>>};
 export type ModuleId = "executive"|"board"|"investors"|"licensing"|"documents"|"finance"|"projects"|"people"|"risk"|"communications"|"ai"|"settings"|"profile";
 export const modules: {id:ModuleId;label:string;description:string;roles:Role[];comingSoon?:boolean}[] = [
  {id:"ai",label:"Citizen AI",description:"Permission-aware assistance and document discovery.",roles:["investor","shareholder","board_member","staff","back_office","admin"],comingSoon:true},

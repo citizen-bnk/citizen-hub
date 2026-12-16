@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { accountCatalog,safeReturn } from "@/lib/contracts";
 import { authenticate,personForIdentity } from "@/lib/identity";
+import {canonicalBySubject} from "@/lib/canonical-profile";
 import { createSession } from "@/lib/session";
 import { query,ServiceIssue } from "@/lib/db";
 import { requireOrigin,failure } from "@/lib/http";
@@ -24,7 +25,7 @@ export async function POST(request:Request){try{
  if(!isDemonstration&&email.endsWith('@demo.citizenbank.test'))throw new ServiceIssue('USE_DEMONSTRATION_SELECTOR','Choose the demonstration account selector for a fictional account.',422);
  const identity=await authenticate(email,password);
  const id=await personForIdentity(identity,isDemonstration);
- const memberships=await query<{role:string}>('SELECT role FROM hub_memberships WHERE person_id=$1 AND active',[id]);
+ const memberships=isDemonstration?await query<{role:string}>('SELECT role FROM hub_memberships WHERE person_id=$1 AND active',[id]):(await canonicalBySubject(identity.id)).roles.map(role=>({role}));
  await createSession(id);
  return NextResponse.json({ok:true,next:input.service&&memberships.some(item=>item.role==='customer')?`/api/platform/handoff?audience=${input.service}`:safeReturn(input.next)},{headers:{"Cache-Control":"no-store"}});
 }catch(error){return failure(error);}}

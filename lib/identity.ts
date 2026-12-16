@@ -1,6 +1,7 @@
 import "server-only";
+import { linkCanonical } from "./canonical-profile";
 import { query,ServiceIssue } from "./db";
-type Identity={id:string;primary_email:string;display_name?:string};
+type Identity={id:string;primary_email:string;display_name?:string;primary_email_verified?:boolean};
 function configuration(){
  let provider:Record<string,string>={};
  try {provider=(JSON.parse(process.env.AUTH_PROVIDERS||"[]") as {name:string;config:Record<string,string>}[]).find(p=>p.name==="stack-auth")?.config||{};}catch{ /* Explicit configuration below still applies. */ }
@@ -24,6 +25,7 @@ export async function authenticate(email:string,password:string):Promise<Identit
  }catch(error){if(error instanceof ServiceIssue)throw error;throw new ServiceIssue("IDENTITY_UNAVAILABLE","The Citizen identity service could not be reached. Please retry.");}
 }
 export async function personForIdentity(identity:Identity,demonstration:boolean){
+ if(!demonstration)await linkCanonical(identity.id,identity.primary_email,identity.display_name||identity.primary_email,identity.primary_email_verified===true);
  const scope=demonstration?"demonstration":"live";
  const existing=await query<{id:string}>("SELECT id FROM hub_people WHERE provider_subject=$1 AND scope=$2 AND active",[identity.id,scope]);
  if(demonstration&&!existing[0])throw new ServiceIssue("ACCOUNT_NOT_SEEDED","This demonstration account has not been provisioned.");
